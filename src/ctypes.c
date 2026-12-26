@@ -306,9 +306,11 @@ static int get_symbol_address(WORD_LIST *list)
 static int call_foreign_function(WORD_LIST *list)
 {
     unsigned nargs;
+    unsigned nfixed;
     unsigned i;
     int opt;
     ffi_cif cif;
+    ffi_status status;
     ffi_type **argtypes;
     ffi_type *rettype;
     void **values;
@@ -319,6 +321,7 @@ static int call_foreign_function(WORD_LIST *list)
     char *resultname;
 
     nargs       = 0;
+    nfixed      = -1u;
     argtypes    = NULL;
     values      = NULL;
     format      = NULL;
@@ -329,13 +332,22 @@ static int call_foreign_function(WORD_LIST *list)
 
     reset_internal_getopt();
 
-    // $ dlcall [-a abi] [-r type] [-n name] [-h handle] symbol args...
-    while ((opt = internal_getopt(list, "h:a:r:n:")) != -1) {
+    // $ dlcall [-a abi] [-f count] [-r type] [-n name] [-h handle] symbol args...
+    while ((opt = internal_getopt(list, "h:a:f:r:n:")) != -1) {
         switch (opt) {
             case 'a':
                 builtin_warning("FIXME: only abi %u is currently supported", FFI_DEFAULT_ABI);
                 return 1;
                 break;
+            case 'f': {
+                unsigned long n;
+                if (check_parse_ulong(list_optarg, &n) == 0) {
+                    builtin_warning("count %s is not well-formed", list_optarg);
+                    return EXECUTION_FAILURE;
+                }
+                nfixed = n;
+                break;
+            }
             case 'r':
                 if (decode_type_prefix(prefix = list_optarg, NULL, &rettype, NULL, &format) != true) {
                     builtin_warning("failed to parse return type");
@@ -384,7 +396,14 @@ static int call_foreign_function(WORD_LIST *list)
         list = list->next;
     }
 
-    if (ffi_prep_cif(&cif, FFI_DEFAULT_ABI, nargs, rettype, argtypes) == FFI_OK) {
+    // Where a prototype ends with "...", some machines pass the arguments behind
+    // it in another way than the others (-f says how many there are before it).
+    if (nfixed < nargs)
+        status = ffi_prep_cif_var(&cif, FFI_DEFAULT_ABI, nfixed, nargs, rettype, argtypes);
+    else
+        status = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, nargs, rettype, argtypes);
+
+    if (status == FFI_OK) {
         char *retval;
         void *rc = alloca(rettype->size);
 
@@ -433,6 +452,11 @@ static char *dlcall_usage[] = {
     "your shell if done incorrectly.",
     "",
     "The return value is stored in DLRETVAL, unless otherwise specified."
+    "",
+    "If the function's prototype ends with \"...\", say with -f how many",
+    "parameters stand before it: some machines need to know.",
+    "",
+    "    $ dlcall -f 2 ioctl 1 0x5401 $buffer",
     "",
     "Usage:",
     "In very simple cases, dlcall is quite easy to use",
